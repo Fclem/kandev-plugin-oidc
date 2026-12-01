@@ -12,7 +12,7 @@ Kandev’s approved issuer and authorization endpoint must match discovery exact
 
 ## Local verification
 
-Run `npm ci`, `go test ./...`, and `node --test scripts/stage-candidate.test.mjs` with Go 1.26 and Node 24. Tests use disposable TLS IdPs and signing keys. No Kandev checkout is required to build the adapter or run its protocol tests.
+Run `npm ci`, `go test ./...`, and `node --test scripts/*.test.mjs` with Go 1.26 and Node 24. Tests use disposable TLS IdPs and signing keys. No Kandev checkout is required to build the adapter or run its protocol tests.
 
 Packaging requires a Kandev source checkout with `apps/backend` and `pluginsdk` at the exact `.kandev-tooling-ref` commit. It also requires the independently approved floor record. `make verify-package-host KANDEV_TOOLING=/path/to/apps/backend` verifies the host platform; `make verify-package` verifies all declared platforms. Neither command publishes or stages artifacts.
 
@@ -23,3 +23,9 @@ The manifest has no production minimum until the release team supplies the signe
 The protected private staging repository calls `.github/workflows/candidate.yml` at an approved workflow SHA and supplies the exact source SHA in `source_commit`. Set `SSO_STAGING_REPOSITORY` at repository scope. In the protected `oidc-candidate` environment, independently provision the HTTPS record and signature URLs (`SSO_FLOOR_RECORD_URL`, `SSO_FLOOR_SIGNATURE_URL`), Ed25519 public key (`SSO_FLOOR_KEY_PEM`), currently approved record ID (`SSO_FLOOR_ID`) and SHA-256 (`SSO_FLOOR_SHA256`). The JSON record has `schema: 1`, `id`, and `firstStableVersion`; the detached signature is over its exact bytes. For local packaging, use `SSO_FLOOR_RECORD`, `SSO_FLOOR_SIGNATURE`, and `SSO_FLOOR_KEY` to point to local copies along with the pinned ID and digest.
 
 The candidate job verifiably reads back the staged archive by artifact ID and issues a receipt binding its raw digest to the source and approved floor. There is no release, tag, or registry publishing workflow here.
+
+`scripts/promote-release.mjs` is the release-authority client for tag and
+manual roles. It submits the already staged archive and signed approval to
+the protected authority; it has no direct GitHub release permission. Do
+not wire it into a production trigger until the release-authority cutover
+and provider rehearsal have passed.

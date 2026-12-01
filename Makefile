@@ -11,7 +11,7 @@ build:
 
 test:
 	go test ./...
-	node --test scripts/stage-candidate.test.mjs
+	node --test scripts/*.test.mjs
 
 vet:
 	go vet ./...
