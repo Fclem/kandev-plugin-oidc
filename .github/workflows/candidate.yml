@@ -1,0 +1,94 @@
+name: Stage OIDC candidate
+on:
+  workflow_call:
+    inputs:
+      source_commit:
+        description: Exact official plugin source commit selected by the staging repository.
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: oidc-candidate
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.event.repository.private == true && github.repository == vars.SSO_STAGING_REPOSITORY && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: oidc-candidate
+    env:
+      SSO_SOURCE_COMMIT: ${{ inputs.source_commit }}
+      SSO_FLOOR_ID: ${{ vars.SSO_FLOOR_ID }}
+      SSO_FLOOR_SHA256: ${{ vars.SSO_FLOOR_SHA256 }}
+      SSO_FLOOR_RECORD_URL: ${{ vars.SSO_FLOOR_RECORD_URL }}
+      SSO_FLOOR_SIGNATURE_URL: ${{ vars.SSO_FLOOR_SIGNATURE_URL }}
+      SSO_FLOOR_KEY_PEM: ${{ vars.SSO_FLOOR_KEY_PEM }}
+    steps:
+      - name: Validate requested source
+        shell: bash
+        run: '[[ "$SSO_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+          repository: kdlbs/kandev-plugin-oidc
+          ref: ${{ inputs.source_commit }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Fetch and verify the active compatibility floor
+        id: inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${SSO_FLOOR_RECORD_URL:?Set the protected floor record source}"
+          : "${SSO_FLOOR_SIGNATURE_URL:?Set the protected signature source}"
+          : "${SSO_FLOOR_KEY_PEM:?Set the independently provisioned release-team public key}"
+          dir="$RUNNER_TEMP/oidc-floor"
+          mkdir -m 0700 "$dir"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-filesize 16384 -- "$SSO_FLOOR_RECORD_URL" > "$dir/record.json"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-filesize 64 -- "$SSO_FLOOR_SIGNATURE_URL" > "$dir/record.sig"
+          printf '%s\n' "$SSO_FLOOR_KEY_PEM" > "$dir/release.pem"
+          node scripts/stage-candidate.mjs floor "$dir/record.json" "$dir/record.sig" "$dir/release.pem" manifest.yaml
+          ref=$(cat .kandev-tooling-ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SSO_SOURCE_COMMIT"
+          printf 'tooling=%s\narchive=%s\n' "$ref" "$(make -s package-file)" >> "$GITHUB_OUTPUT"
+          printf 'SSO_FLOOR_RECORD=%s\nSSO_FLOOR_SIGNATURE=%s\nSSO_FLOOR_KEY=%s\n' \
+            "$dir/record.json" "$dir/record.sig" "$dir/release.pem" >> "$GITHUB_ENV"
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: kdlbs/kandev
+          ref: ${{ steps.inputs.outputs.tooling }}
+          path: .build/kandev-tooling
+          persist-credentials: false
+          sparse-checkout: |
+            apps/backend
+            pluginsdk
+      - run: make check-format vet test verify-package
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: candidate
+        with:
+          name: oidc-candidate-${{ inputs.source_commit }}
+          path: ${{ steps.inputs.outputs.archive }}
+          if-no-files-found: error
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact-id }}
+          path: .build/readback
+      - name: Bind read-back archive to candidate receipt
+        env:
+          SSO_ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+          ARCHIVE: ${{ steps.inputs.outputs.archive }}
+        run: |
+          node scripts/stage-candidate.mjs receipt "$SSO_FLOOR_RECORD" "$SSO_FLOOR_SIGNATURE" "$SSO_FLOOR_KEY" \
+            manifest.yaml "$ARCHIVE" ".build/readback/$ARCHIVE" > .build/candidate-receipt.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: oidc-candidate-receipt-${{ inputs.source_commit }}
+          path: .build/candidate-receipt.json
+          if-no-files-found: error
